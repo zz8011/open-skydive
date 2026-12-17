@@ -62,6 +62,21 @@
 
 安装版使用 Jev 时，启动前设置环境变量 `SKYDIVE_DUAL_DECIDER=jev` 和自己的 `TYPESAFE_API_KEY`，重启后核对接收方为 `https://api.typesafe.ai`。安装包不含内部代理适配器，也不附带密钥。也可以接入[其他决策模型](performance.md#decision-providers)。这项选择独立于文字规划器的 `SKYDIVE_GOAL_DECIDER`。参见[双脑实测及速度分析](dual-decision.zh-CN.md)。
 
+如需在纯内网离线环境中使用自建视觉模型与纯文本快脑（例如 `Qwen4-35B-A3B` + `Plumb-4B` / `plumb-4b-v5-q8`），可在 `.env` 中配置独立私网地址；私网与本机回环地址均支持免密钥，公网自定义 `JEV_BASE_URL` 仍强制要求 `JEV_API_KEY` 且不会复用 `TYPESAFE_API_KEY`：
+
+```ini
+CHAT_BASE_URL=http://192.168.1.100:8000/v1
+CHAT_MODEL=Qwen4-35B-A3B
+CHAT_DISABLE_THINKING=1
+SKYDIVE_DUAL_DECIDER=jev
+SKYDIVE_GOAL_DECIDER=jev
+JEV_BASE_URL=http://192.168.1.100:42171/v1/systemone
+JEV_MODEL=plumb-4b-v5-q8
+JEV_TEXT_ONLY=1
+```
+
+开启 `JEV_TEXT_ONLY=1` 后，语音路由、风险分级与基于 OCR/画布状态的核验仍由本地 Jev 承接，不向 Jev 发送图片 `assets` 或 `box` 定位题；需要看图画框或纯视觉截图核验的路径会安全回退给主视觉模型（`chat-vision`）完成。开启 `CHAT_DISABLE_THINKING=1` 会在 `/v1/chat/completions` 请求中透传 `chat_template_kwargs: { enable_thinking: false }`。
+
 任务中可以说「改口，标题照旧，改选晚场」。一旦识别为修改，待确认的旧动作就会失效，应用按新要求重新观察界面。若希望由同一规划模型复核点击，在 `.env` 设置 `SKYDIVE_DUAL_DECIDER=planner` 后重启。
 
 **从 0.4.0 升级**　新版在本机识别语音，使用麦克风前请安装语音包。新版已移除 Gemini Live 和 OpenAI Realtime 音频直连。原先保存了 Gemini 连接的用户，请到 **更多设置 → 模型连接** 选择受支持的服务商，重新配置并测试连接。

@@ -11,11 +11,12 @@ import { createGoalVerifier, nativeGoalVerifier } from '../desktop/goal-check.mj
 
 const options = {
   BASE_URL: 'https://proxy.invalid/service/v1/responses', AUTH_TOKEN: 'internal-only',
+  OPENAI_API_KEY: 'openai-only', DEEPSEEK_API_KEY: 'deepseek-only',
   TYPESAFE_API_KEY: 'official-only', JEV_API_KEY: 'other-jev-key', JEV_MODEL: 'jev-latest',
   DECISION_BASE_URL: 'https://custom.invalid', DECISION_API_KEY: 'custom-only',
   VALEN_API_URL: 'https://valen.invalid', VALEN_API_KEY: 'valen-only',
   SKYDIVE_DUAL_DECIDER: 'jev', SKYDIVE_GOAL_DECIDER: 'jev',
-  JEV_BASE_URL: 'https://ignored.invalid', JEV_RELAY_URL: 'https://ignored.invalid',
+  JEV_RELAY_URL: 'https://ignored.invalid',
 }
 const evidence = { goal: 'Select red', visibleState: { selection: 'blue' } }
 const signal = new AbortController().signal
@@ -30,7 +31,7 @@ async function checkRoute(verifier, url, token) {
   const result = await verifier.decide(evidence, signal, async (endpoint, init) => {
     calls++
     assert.equal(endpoint, url)
-    assert.equal(init.headers.Authorization, 'Bearer ' + token)
+    assert.equal(init.headers.Authorization, token ? 'Bearer ' + token : undefined)
     assert.equal(init.redirect, 'error')
     const body = JSON.parse(init.body)
     assert.equal(body.model, 'jev-latest')
@@ -91,6 +92,24 @@ test('the actual staged app contains only the official Jev transport, even with 
   const missing = loadConfig(devNull, { ...options, TYPESAFE_API_KEY: '', JEV_API_KEY: '' })
   assert.equal(decisionProvider(missing), null)
   assert.equal(createGoalVerifier(missing), null)
+
+  // Custom JEV_BASE_URL uses only JEV_API_KEY (or keyless on loopback/private IPs),
+  // never leaks TYPESAFE_API_KEY, and continues to ignore JEV_RELAY_URL.
+  const custom = loadConfig(devNull, { ...options, JEV_BASE_URL: 'https://custom-jev.invalid/prefix' })
+  const customFast = decisionProvider(custom, dev)
+  const customGoal = createGoalVerifier(custom, dev)
+  assert.equal(customFast.endpoint, 'https://custom-jev.invalid')
+  for (const verifier of [nativeGoalVerifier(customFast), customGoal]) {
+    await checkRoute(verifier, 'https://custom-jev.invalid/prefix/v1/systemone', 'other-jev-key')
+  }
+  const publicNoJevKey = loadConfig(devNull, { ...options, JEV_BASE_URL: 'https://custom-jev.invalid', JEV_API_KEY: '' })
+  assert.equal(decisionProvider(publicNoJevKey), null)
+  assert.equal(createGoalVerifier(publicNoJevKey), null)
+  const privateKeyless = loadConfig(devNull, { ...options, JEV_BASE_URL: 'http://192.168.5.111:42171', JEV_API_KEY: '' })
+  for (const verifier of [nativeGoalVerifier(decisionProvider(privateKeyless, dev)), createGoalVerifier(privateKeyless, dev)]) {
+    await checkRoute(verifier, 'http://192.168.5.111:42171/v1/systemone', undefined)
+  }
+
   for (const profile of ['proxy', 'jev-proxy', 'decisions', 'valen']) {
     const model = 'TypeSafe/JEV-1.14.0'
     const conf = loadConfig(devNull, {

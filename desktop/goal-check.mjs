@@ -2,7 +2,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { decisionQuestion, verdict } from './dual-brain.mjs'
 import { choiceAnswer } from './decision-answer.mjs'
 import { selectModel } from './config.mjs'
-import { isJevModel, officialJev, requestJev } from './jev-decision.mjs'
+import { hasTextEvidence, isJevModel, jevClient, requestJev } from './jev-decision.mjs'
 import { queryValen } from './valen-decision.mjs'
 import { ocrTarget, visibleOnly } from '../src/actions.mjs'
 
@@ -79,6 +79,10 @@ async function checkWithValen(provider, { image, ...evidence }, signal, send) {
 }
 
 async function checkWithJev(client, { goal, visibleState }, signal, send) {
+  if (client.textOnly && !hasTextEvidence(visibleState)) {
+    signal?.throwIfAborted()
+    return { choice: 'unknown', probability: undefined, usage: undefined }
+  }
   const text = typeof goal === 'string' ? goal : JSON.stringify(goal)
   const data = await requestJev(client, {
     state: { text, context: visibleState },
@@ -95,17 +99,37 @@ async function checkWithJev(client, { goal, visibleState }, signal, send) {
 // Native providers use a common, image-capable question. Read the probability
 // of the selected label so an explicit negative can trigger replanning.
 export function nativeGoalVerifier(provider) {
-  const { name, endpoint } = provider
+  const { name, endpoint, textOnly } = provider
   return {
     name,
     endpoint,
+    ...(textOnly && { textOnly: true }),
     async decide({ image, ...evidence }, signal, send, observation) {
       const question = evidence.visibleState?.ocrRows
         ? { ...goalQuestion, instructions: goalQuestion.instructions + ocrInstructions }
         : goalQuestion
+      const step = observation && decisionQuestion('step_done')
+      if (textOnly) {
+        const canCheckGoal = evidence.goal !== undefined && hasTextEvidence(evidence.visibleState)
+        const canCheckStep = Boolean(step) && (hasTextEvidence(observation?.current) || hasTextEvidence(evidence.visibleState))
+        const questions = []
+        if (canCheckGoal) questions.push(questionForGoal(question, evidence.goal))
+        if (canCheckStep) questions.push(step)
+        if (!questions.length) {
+          signal?.throwIfAborted()
+          return { choice: 'unknown', probability: undefined, step: step && 'unknown', usage: undefined }
+        }
+        const data = await provider.query({
+          text: JSON.stringify({ ...evidence, ...observation }), questions,
+        }, signal, send)
+        return {
+          ...(canCheckGoal ? choiceAnswer(data.answers, question) : { choice: 'unknown', probability: undefined }),
+          step: step && (canCheckStep ? verdict(data.answers, step) : 'unknown'),
+          usage: data.usage,
+        }
+      }
       const questions = []
       if (evidence.goal !== undefined) questions.push(questionForGoal(question, evidence.goal))
-      const step = observation && decisionQuestion('step_done')
       if (step) questions.push(step)
       const data = await provider.query({
         image, text: JSON.stringify({ ...evidence, ...observation }), questions,
@@ -120,7 +144,7 @@ export function nativeGoalVerifier(provider) {
 }
 
 export function createGoalVerifier(config, development) {
-  const jev = config.goalDecider === 'jev' ? officialJev(config) : development?.goal
+  const jev = config.goalDecider === 'jev' ? jevClient(config) : development?.goal
   if (jev) {
     return {
       name: config.goalDecider === 'jev' ? 'Jev' : jev.name,

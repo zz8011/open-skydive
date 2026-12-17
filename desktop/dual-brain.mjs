@@ -1,5 +1,6 @@
 import { choiceAnswer } from './decision-answer.mjs'
 import { canShareTaskApproval, ocrTarget } from '../src/actions.mjs'
+import { hasTextEvidence } from './jev-decision.mjs'
 import { matchingLabels } from './ocr.mjs'
 import { queryValen } from './valen-decision.mjs'
 import { voiceLabel } from './voice-intent.mjs'
@@ -83,7 +84,7 @@ const metrics = {
 
 export function createDecider(provider, send = fetch, timing) {
   const query = provider.query ?? ((request, signal, transport) => queryValen(provider, request, signal, transport))
-  return async ({ input, image, questions, signal, activity, timeout = 1700 }) => {
+  const decide = async ({ input, image, questions, signal, activity, timeout = 1700 }) => {
     signal.throwIfAborted()
     const limit = AbortSignal.any([signal, AbortSignal.timeout(timeout)])
     const start = performance.now()
@@ -103,6 +104,8 @@ export function createDecider(provider, send = fetch, timing) {
       if (metric && !signal.aborted) timing?.(metric, start)
     }
   }
+  if (provider.textOnly) decide.textOnly = true
+  return decide
 }
 
 export async function decideSpeech(decide, input, signal, activity) {
@@ -147,10 +150,12 @@ export function stepEvidence({ action, effect, before, current }) {
 }
 
 export async function checkStep(decide, { action, effect, before, current, signal, activity }) {
+  signal?.throwIfAborted()
+  if (decide.textOnly && !hasTextEvidence(current?.state)) return 'unknown'
   const question = decisionQuestion('step_done')
   const answers = await decide({
     input: stepEvidence({ action, effect, before, current }),
-    image: current.frame,
+    image: decide.textOnly ? undefined : current.frame,
     questions: [question],
     signal,
     activity,
@@ -162,6 +167,10 @@ export async function checkStep(decide, { action, effect, before, current, signa
 // infer completion just because a filter-like area was repainted.
 export async function confirmListSelection(decide, { label, action, frame, activity, signal }) {
   if (!label || action?.name !== 'click' || !frame) return false
+  if (decide.textOnly) {
+    signal?.throwIfAborted()
+    return false
+  }
   const question = decisionQuestion('selection')
   const answers = await decide({
     input: { target_label: label }, image: frame, questions: [question], signal, activity,
@@ -175,6 +184,8 @@ export async function confirmListSelection(decide, { label, action, frame, activ
 }
 
 export async function checkReplan(decide, { goal, action, planned, current, signal, activity }) {
+  signal?.throwIfAborted()
+  if (decide.textOnly && !hasTextEvidence(current?.state)) return 'unknown'
   const question = decisionQuestion('needs_replan')
   const answers = await decide({
     input: {
@@ -185,7 +196,7 @@ export async function checkReplan(decide, { goal, action, planned, current, sign
       current: current.state,
       recent_events: [],
     },
-    image: current.frame,
+    image: decide.textOnly ? undefined : current.frame,
     questions: [question],
     signal,
     activity,
@@ -221,7 +232,7 @@ export async function locateTarget(decide, { task, frame, controls, labels, sign
   // The practice canvas measures its own controls. Only other scenes need a box from the image.
   const anchored = controls && candidates.length > 0 && !labels?.length
   const questions = candidates.length ? [question] : []
-  if (!anchored) {
+  if (!anchored && !decide.textOnly) {
     const label = explicit?.label || ((typeof task.goal === 'string' ? task.goal : JSON.stringify(task.goal)).slice(0, 900))
     questions.push({
       name: 'target_bbox',
@@ -231,6 +242,10 @@ export async function locateTarget(decide, { task, frame, controls, labels, sign
         : `Locate only the single next visible control for the user request: ${label}` + priority,
       image: 0,
     })
+  }
+  if (!questions.length) {
+    signal?.throwIfAborted()
+    return null
   }
   const answers = await decide({
     input: {
@@ -246,7 +261,7 @@ export async function locateTarget(decide, { task, frame, controls, labels, sign
       ...(task.history?.length && { completed_actions: task.history.slice(-4).map(actionEvidence) }),
       candidates, point: null,
     },
-    image: anchored ? undefined : frame,
+    image: anchored || decide.textOnly ? undefined : frame,
     questions,
     signal,
     activity: task.activity,
@@ -375,7 +390,7 @@ export async function checkRisk(decide, { action, scene, signal, activity }) {
       current: scene.state,
       control: scene.state.focusedTarget ?? action[ocrTarget] ?? null,
     },
-    image: scene.frame,
+    image: decide.textOnly ? undefined : scene.frame,
     questions: [question],
     signal,
     activity,
