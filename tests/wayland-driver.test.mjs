@@ -58,6 +58,15 @@ import {
   WLR_VP_OP,
 } from '../desktop/wayland.mjs'
 
+let testIpcSeq = 0
+function makeTestIpcPath(dir, name) {
+  if (process.platform === 'win32') {
+    const safe = String(name).replace(/[^a-zA-Z0-9_-]/g, '-')
+    return `\\\\.\\pipe\\skydive-${safe}-${process.pid}-${Date.now()}-${++testIpcSeq}`
+  }
+  return join(dir, name)
+}
+
 function createSocketPair() {
   let a, b
   a = new Duplex({
@@ -356,7 +365,7 @@ test('Wayland virtual pointer client surfaces wl_display.error and openWayland t
 test('probeWaylandVirtualPointer works over a real Unix socket and closes cleanly on supported and unsupported compositors', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'skydive-wl-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const sockPath = join(dir, 'wayland-9')
+  const sockPath = makeTestIpcPath(dir, 'wayland-9')
 
   let advertisePointer = true
   const server = net.createServer((conn) => {
@@ -380,9 +389,12 @@ test('probeWaylandVirtualPointer works over a real Unix socket and closes cleanl
   await new Promise((resolve) => server.listen(sockPath, resolve))
   t.after(() => new Promise((resolve) => server.close(resolve)))
 
-  // Relative WAYLAND_DISPLAY + XDG_RUNTIME_DIR
+  // Relative WAYLAND_DISPLAY + XDG_RUNTIME_DIR on POSIX; Named Pipe path on win32
   const supported = await probeWaylandVirtualPointer({
-    env: { XDG_RUNTIME_DIR: dir, WAYLAND_DISPLAY: 'wayland-9' },
+    env:
+      process.platform === 'win32'
+        ? { WAYLAND_DISPLAY: sockPath }
+        : { XDG_RUNTIME_DIR: dir, WAYLAND_DISPLAY: 'wayland-9' },
   })
   assert.equal(supported.ok, true)
   assert.equal(supported.version, 2)
@@ -401,7 +413,10 @@ test('probeWaylandVirtualPointer works over a real Unix socket and closes cleanl
   assert.equal(missing.ok, false)
   assert.equal(missing.reason, 'missing_socket')
 
-  assert.equal(resolveWaylandSocketPath({ XDG_RUNTIME_DIR: '/run/user/1000', WAYLAND_DISPLAY: 'wayland-1' }), '/run/user/1000/wayland-1')
+  assert.equal(
+    resolveWaylandSocketPath({ XDG_RUNTIME_DIR: '/run/user/1000', WAYLAND_DISPLAY: 'wayland-1' }),
+    join('/run/user/1000', 'wayland-1'),
+  )
   assert.equal(resolveWaylandSocketPath({ WAYLAND_DISPLAY: '/tmp/custom-wl' }), '/tmp/custom-wl')
   assert.equal(resolveWaylandSocketPath({ WAYLAND_DISPLAY: 'wayland-1' }), null)
 })
@@ -619,13 +634,14 @@ test('Hyprland IPC socket, focuswindow address allowlist, hyprctl fallback, and 
   assert.equal(parseHyprlandActiveWindow('{}'), null)
   assert.equal(parseHyprlandActiveWindow('corrupt{'), null)
 
-  // Real Unix domain socket Hyprland IPC server
+  // Real Unix domain socket (or Named Pipe on win32) Hyprland IPC server
   const dir = mkdtempSync(join(tmpdir(), 'skydive-hypr-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const hyprDir = join(dir, 'hypr', 'inst123')
   const { mkdirSync } = await import('node:fs')
   mkdirSync(hyprDir, { recursive: true })
-  const hyprSock = join(hyprDir, '.socket.sock')
+  const expectedHyprSock = join(hyprDir, '.socket.sock')
+  const hyprListenPath = makeTestIpcPath(hyprDir, '.socket.sock')
 
   const seenCommands = []
   let activeAddr = '0x1111abcd'
@@ -649,16 +665,17 @@ test('Hyprland IPC socket, focuswindow address allowlist, hyprctl fallback, and 
       }
     })
   })
-  await new Promise((resolve) => hyprServer.listen(hyprSock, resolve))
+  await new Promise((resolve) => hyprServer.listen(hyprListenPath, resolve))
   t.after(() => new Promise((resolve) => hyprServer.close(resolve)))
 
   const hyprEnv = { XDG_RUNTIME_DIR: dir, HYPRLAND_INSTANCE_SIGNATURE: 'inst123' }
-  assert.equal(resolveHyprlandSocketPath(hyprEnv), hyprSock)
-  const probeOk = await probeHyprlandIpc({ env: hyprEnv })
+  assert.equal(resolveHyprlandSocketPath(hyprEnv), expectedHyprSock)
+  const hyprOpts = process.platform === 'win32' ? { env: hyprEnv, socketPath: hyprListenPath } : { env: hyprEnv }
+  const probeOk = await probeHyprlandIpc(hyprOpts)
   assert.equal(probeOk.ok, true)
   assert.equal(probeOk.monitorsCount, 1)
 
-  const cursorRaw = await queryHyprlandIpc('cursorpos', { env: hyprEnv })
+  const cursorRaw = await queryHyprlandIpc('cursorpos', hyprOpts)
   assert.deepEqual(parseHyprlandCursorPos(cursorRaw), { x: 420, y: 680 })
 
   // Fallback to hyprctl when socket path is unreachable
@@ -1135,7 +1152,7 @@ test('Wayland wire codec enforces 16-bit aligned max size (65532) without length
 test('post-handshake Wayland socket EOF faults client and openWayland without silent frame drops or held drift', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'skydive-wl-eof-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const sockPath = join(dir, 'wayland-eof')
+  const sockPath = makeTestIpcPath(dir, 'wayland-eof')
 
   let serverConn = null
   const server = net.createServer((conn) => {
