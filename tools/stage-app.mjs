@@ -65,6 +65,7 @@ const sources = {
     'voice-intent.mjs',
     'voice-flow.mjs',
     'visual-stream.mjs',
+    'wayland.mjs',
     'windows.mjs',
     'x11.mjs',
   ],

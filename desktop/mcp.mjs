@@ -14,6 +14,7 @@ import { planLocal } from '../src/local.mjs'
 import { overlayActions } from './bridge.mjs'
 import { createOcrReader, resolveLabel } from './ocr.mjs'
 import { askValen, DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL, locateWithValen } from './valen-decision.mjs'
+import { detectLinuxBackend } from './wayland.mjs'
 
 const exec = promisify(execFile)
 const PROTOCOL = '2024-11-05'
@@ -62,6 +63,7 @@ export async function captureNative(
   signal,
   {
     platform = process.platform,
+    env = process.env,
     exec: run = exec,
     read = readFile,
     remove = unlink,
@@ -75,6 +77,19 @@ export async function captureNative(
       return `data:image/jpeg;base64,${buf.toString('base64')}`
     }
     if (platform === 'linux') {
+      if (detectLinuxBackend(env) === 'wayland') {
+        try {
+          await run('grim', ['-t', 'jpeg', file], { signal, timeout: 10000 })
+          const buf = await read(file, { signal })
+          return `data:image/jpeg;base64,${buf.toString('base64')}`
+        } catch (err) {
+          signal?.throwIfAborted()
+          if (err?.code === 'ENOENT') throw Error('Wayland screenshot requires grim (not found on PATH)')
+          await run('grim', ['-t', 'png', file], { signal, timeout: 10000 })
+          const buf = await read(file, { signal })
+          return `data:image/png;base64,${buf.toString('base64')}`
+        }
+      }
       try {
         const { stdout } = await run('import', ['-window', 'root', 'jpg:-'], {
           signal,
@@ -314,9 +329,9 @@ function cleanLabel(text) {
 }
 
 export function createMcpServer({
-  capture = captureNative,
-  ocr = createOcrReader(),
   env = process.env,
+  capture = (sig) => captureNative(sig, { env }),
+  ocr = createOcrReader(),
   bridge = createBridgeClient({ env }),
   valen = { ask: askValen, locate: locateWithValen },
 } = {}) {

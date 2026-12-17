@@ -41,7 +41,7 @@ Install **Open Skydive 0.6.0** and choose **Open practice canvas**. Offline text
 | --- | --- | --- |
 | macOS · Apple silicon | [Download DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/Open-Skydive-0.6.0-mac-arm64.dmg) | Open the disk image and drag **Open Skydive** to **Applications**. This build is not notarized. See the [macOS first-launch steps](docs/packaging.md#macos-first-launch) if Gatekeeper blocks it. |
 | Windows · x64 | [Download EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/Open-Skydive-0.6.0-windows-x64.exe) | Run the installer and open **Open Skydive** from Start. Windows may show a SmartScreen prompt for the unsigned installer. |
-| Debian / Ubuntu · x64 | [Download DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/open-skydive_0.6.0_amd64.deb) | Install the package and open **Open Skydive** from the applications menu. Desktop control requires X11. |
+| Debian / Ubuntu · x64 | [Download DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/open-skydive_0.6.0_amd64.deb) | Install the package and open **Open Skydive** from the applications menu. Supports X11 and native [Wayland (Hyprland / wlroots)](docs/wayland.md). |
 
 [All 0.6.0 downloads](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.0) · [SHA-256 checksums](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/SHA256SUMS.txt) · [Installation and troubleshooting](docs/packaging.md) · [Previous versions](https://github.com/Valen-Team/open-skydive/releases)
 
@@ -98,7 +98,7 @@ npm start
 
 ## Development and integrations
 
-- [Connect Claude Code, Codex, Cursor or OpenCode over MCP](docs/mcp.md) · [Testing](docs/testing.md) · [Performance](docs/performance.md) · [Build installers](docs/packaging.md#build-from-source)
+- [Connect Claude Code, Codex, Cursor or OpenCode over MCP](docs/mcp.md) · [Wayland (Hyprland) guide](docs/wayland.md) · [Testing](docs/testing.md) · [Performance](docs/performance.md) · [Build installers](docs/packaging.md#build-from-source)
 - [Documentation](https://valen-team.github.io/open-skydive/) · [Hugging Face](https://huggingface.co/spaces/Valen-Team/Open-Skydive) · [Valen-Decision](https://github.com/Valen-Team/Valen) · [Roller](https://github.com/Valen-Team/Roller)
 
 Open Skydive is an independent, open-source alternative to [OpenAI Skydive](https://openai.com/index/meet-skydive/) by [Valen Team](https://github.com/Valen-Team). It has no affiliation with OpenAI. [Technical observations](docs/observations.md) · [Apache 2.0 license](LICENSE)

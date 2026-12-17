@@ -24,6 +24,7 @@ import { watchPlanning } from './planning-watch.mjs'
 import { VoiceFlow, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control } from './control.mjs'
+import { detectLinuxBackend } from './wayland.mjs'
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
 import { createOcrReader, resolveLabel } from './ocr.mjs'
 import { screenRows, textPlan } from './text-model.mjs'
@@ -38,6 +39,9 @@ import { startBridge } from './bridge.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
+if (process.platform === 'linux' && detectLinuxBackend(process.env) === 'wayland') {
+  app.commandLine.appendSwitch('ozone-platform-hint', 'auto')
+}
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
 const nativePlanner = (slot, provider) => createNativePlanner(slot, provider, screenshotSize)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -1399,8 +1403,9 @@ function register() {
           mark({ name: 'clear' })
           break
         case 'escape':
-          // Desktop Escape is handled independently by the hardware poll.
-          if (!control) {
+          // Desktop Escape is handled independently by the hardware poll on X11/macOS/Windows;
+          // zero-privilege Wayland keeps panel-focused Escape responsive here.
+          if (!control || control.backend === 'wayland') {
             stopMic()
             session.escape()
           }

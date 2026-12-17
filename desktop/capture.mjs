@@ -1,4 +1,8 @@
-import { frameLayout } from '../src/viewport.mjs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { frameLayout, viewport } from '../src/viewport.mjs'
+
+const execFileAsync = promisify(execFile)
 
 // Evidence belongs to one local comparison. Keep its quantized thumbnail out
 // of enumerable task data, provider prompts, logs and saved activity reports.
@@ -260,25 +264,78 @@ function selectDisplaySource(sources, display, getDisplays) {
   return remaining.size === 0 ? unidentified[0] : null
 }
 
+export function grimGeometry(displayBounds, region) {
+  const rect = viewport(displayBounds, region)
+  return {
+    rect,
+    geometry: `${rect.x},${rect.y} ${rect.width}x${rect.height}`,
+  }
+}
+
+export async function captureGrim(
+  displayBounds,
+  region,
+  signal,
+  { exec = execFileAsync, env = process.env, timeoutMs = 10000 } = {},
+) {
+  signal?.throwIfAborted()
+  const { rect, geometry } = grimGeometry(displayBounds, region)
+  let stdout
+  try {
+    ;({ stdout } = await exec('grim', ['-g', geometry, '-t', 'png', '-'], {
+      env,
+      ...(signal ? { signal } : {}),
+      timeout: timeoutMs,
+      encoding: 'buffer',
+      maxBuffer: 48 * 1024 * 1024,
+    }))
+  } catch (err) {
+    if (signal?.aborted) throw signal.reason
+    if (err?.code === 'ENOENT') {
+      throw Error('Wayland 截屏需要安装 grim，请先安装 grim 后重试')
+    }
+    throw Error('无法获取主屏画面，请检查 grim 与 Wayland 截屏协议')
+  }
+  signal?.throwIfAborted()
+  if (!Buffer.isBuffer(stdout) || !stdout.length) {
+    throw Error('无法获取主屏画面，请检查 grim 与 Wayland 截屏协议')
+  }
+  return { buffer: stdout, rect }
+}
+
 // One-shot capture keeps the pointer out of the OCR input on X11. Only the
 // primary display can be selected, even if an OS changes the source order.
-export async function snapshot(platform, control, panel, region, signal, compact = false) {
+export async function snapshot(platform, control, panel, region, signal, compact = false, options = {}) {
   const { desktopCapturer, nativeImage, screen } = platform
   const display = control.display
   const startBounds = panel.getBounds()
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: captureThumbnailSize(display),
-    fetchWindowIcons: false,
-  })
-  signal.throwIfAborted()
-  control.assertDisplay()
-  const source = selectDisplaySource(sources, display, () => screen.getAllDisplays())
-  if (!source?.thumbnail || source.thumbnail.isEmpty()) throw Error('无法获取主屏画面，请检查录屏权限')
-  const frame = source.thumbnail
+  const useGrim = options.wayland ?? (control?.backend === 'wayland' || control?.driver?.backend === 'wayland')
+  let frame
+  let layoutDisplay = display.bounds
+  let layoutRegion = region
+  if (useGrim) {
+    const { buffer, rect } = await captureGrim(display.bounds, region, signal, options)
+    signal.throwIfAborted()
+    control.assertDisplay()
+    frame = nativeImage.createFromBuffer(buffer)
+    if (!frame || frame.isEmpty()) throw Error('无法获取主屏画面，请检查 grim 与 Wayland 截屏协议')
+    layoutDisplay = rect
+    layoutRegion = null
+  } else {
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: captureThumbnailSize(display),
+      fetchWindowIcons: false,
+    })
+    signal.throwIfAborted()
+    control.assertDisplay()
+    const source = selectDisplaySource(sources, display, () => screen.getAllDisplays())
+    if (!source?.thumbnail || source.thumbnail.isEmpty()) throw Error('无法获取主屏画面，请检查录屏权限')
+    frame = source.thumbnail
+  }
   const size = frame.getSize()
   const layout = (bounds) =>
-    frameLayout({ display: display.bounds, region, panel: bounds }, size.width, size.height)
+    frameLayout({ display: layoutDisplay, region: layoutRegion, panel: bounds }, size.width, size.height)
   const {
     source: [x, y, w, h],
     width,
@@ -286,7 +343,7 @@ export async function snapshot(platform, control, panel, region, signal, compact
     mask,
   } = layout(startBounds)
   let cropped =
-    !region && !x && !y && w === size.width && h === size.height && frame.toBitmap
+    !layoutRegion && !x && !y && w === size.width && h === size.height && frame.toBitmap
       ? frame
       : frame.crop({ x, y, width: w, height: h })
   if (w !== width || h !== height) cropped = cropped.resize({ width, height, quality: 'good' })
