@@ -854,7 +854,7 @@ export async function runWtype(args, { exec = execFileAsync, env = process.env, 
   try {
     await exec('wtype', args, {
       env,
-      signal,
+      ...(signal ? { signal } : {}),
       timeout: timeoutMs,
       maxBuffer: 1024 * 1024,
     })

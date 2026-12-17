@@ -42,6 +42,7 @@ import {
   queryHyprlandIpc,
   resolveHyprlandSocketPath,
   resolveWaylandSocketPath,
+  runWtype,
   WaylandWireDecoder,
   WL_CALLBACK_EVENT,
   WL_DISPLAY_EVENT,
@@ -1002,4 +1003,106 @@ test('runDoctor reports complete Wayland diagnostics (healthy, degraded, non-Hyp
   assert.equal(x11Ids.includes('wayland-pointer'), false)
   assert.equal(x11.checks.find((c) => c.id === 'display').status, 'ok')
   assert.equal(x11.checks.find((c) => c.id === 'display').detail, 'X11 (:0)')
+})
+
+test('runDoctor recognizes real wtype 0.4 stderr ("Missing argument to -h", code=1) while still warning on ENOENT or killed timeout', async () => {
+  const wtype04 = await runDoctor({
+    platform: 'linux',
+    nodeVersion: '22.14.0',
+    env: {
+      PATH: '/usr/bin',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+      XDG_SESSION_TYPE: 'wayland',
+      WAYLAND_DISPLAY: 'wayland-1',
+      HYPRLAND_INSTANCE_SIGNATURE: 'sig1',
+    },
+    config: loadConfig('/missing', {}),
+    exec: async (cmd) => {
+      if (cmd === 'grim') return { stdout: 'Usage: grim ...' }
+      if (cmd === 'wtype') {
+        const e = Error('Command failed: wtype -h')
+        e.code = 1
+        e.killed = false
+        e.stderr = 'Missing argument to -h\n'
+        throw e
+      }
+      if (cmd === 'tesseract') return { stdout: 'eng\n' }
+      throw Error('ENOENT')
+    },
+    probeWayland: async () => ({ ok: true, version: 2, name: 10 }),
+    probeHyprland: async () => ({ ok: true, monitorsCount: 5 }),
+    checkVoice: () => true,
+  })
+  const okById = Object.fromEntries(wtype04.checks.map((c) => [c.id, c]))
+  assert.equal(okById['wayland-keyboard'].status, 'ok')
+  assert.equal(okById['wayland-keyboard'].detail, 'installed')
+  assert.equal(okById.display.status, 'ok')
+
+  // Killed timeout or genuine ENOENT must remain warn
+  for (const makeErr of [
+    () => Object.assign(Error('spawn wtype ENOENT'), { code: 'ENOENT' }),
+    () => Object.assign(Error('timed out'), { code: 1, killed: true, stderr: 'Missing argument to -h' }),
+  ]) {
+    const failed = await runDoctor({
+      platform: 'linux',
+      nodeVersion: '22.14.0',
+      env: { WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: '/run/user/1000' },
+      config: loadConfig('/missing', {}),
+      exec: async (cmd) => {
+        if (cmd === 'grim') return { stdout: 'Usage: grim' }
+        if (cmd === 'wtype') throw makeErr()
+        throw Error('ENOENT')
+      },
+      probeWayland: async () => ({ ok: true, version: 2, name: 10 }),
+      probeHyprland: async () => ({ ok: true, monitorsCount: 1 }),
+      checkVoice: () => false,
+    })
+    const kb = failed.checks.find((c) => c.id === 'wayland-keyboard')
+    assert.equal(kb.status, 'warn')
+    assert.equal(kb.detail, 'not found on PATH')
+  }
+})
+
+test('captureGrim and runWtype omit signal option when signal is null instead of passing null to execFile', async () => {
+  let grimOpts = null
+  const res = await captureGrim({ x: 0, y: 0, width: 640, height: 480 }, null, null, {
+    exec: async (_cmd, _args, opts) => {
+      if (opts.signal === null) throw new TypeError('The "options.signal" property must be an instance of AbortSignal. Received null')
+      grimOpts = opts
+      return { stdout: Buffer.from('png') }
+    },
+  })
+  assert.equal(res.buffer.toString(), 'png')
+  assert.equal('signal' in grimOpts, false)
+
+  let wtypeOpts = null
+  await runWtype(['--', 'hello'], {
+    signal: null,
+    exec: async (_cmd, _args, opts) => {
+      if (opts.signal === null) throw new TypeError('The "options.signal" property must be an instance of AbortSignal. Received null')
+      wtypeOpts = opts
+      return { stdout: '', stderr: '' }
+    },
+  })
+  assert.equal('signal' in wtypeOpts, false)
+
+  // Real AbortSignal is still forwarded intact
+  const ac = new AbortController()
+  let seenGrimSignal = null
+  let seenWtypeSignal = null
+  await captureGrim({ x: 0, y: 0, width: 640, height: 480 }, null, ac.signal, {
+    exec: async (_cmd, _args, opts) => {
+      seenGrimSignal = opts.signal
+      return { stdout: Buffer.from('png') }
+    },
+  })
+  await runWtype(['-k', 'Return'], {
+    signal: ac.signal,
+    exec: async (_cmd, _args, opts) => {
+      seenWtypeSignal = opts.signal
+      return { stdout: '', stderr: '' }
+    },
+  })
+  assert.equal(seenGrimSignal, ac.signal)
+  assert.equal(seenWtypeSignal, ac.signal)
 })

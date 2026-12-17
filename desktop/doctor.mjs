@@ -70,9 +70,15 @@ async function checkWaylandTool(exec, env, cmd, id, label, fix) {
     })
     return { id, label, status: 'ok', detail: 'installed', fix: '' }
   } catch (err) {
-    // Some CLI tools (e.g. wtype 0.4) exit non-zero on -h while printing usage text.
+    // Some CLI tools (e.g. wtype 0.4) exit non-zero on -h while printing usage or option errors.
     const output = String(err?.stderr || err?.stdout || '')
-    if (typeof err?.code === 'number' && /usage|wtype|grim/i.test(output)) {
+    if (
+      err?.code !== 'ENOENT' &&
+      err?.code !== 'EACCES' &&
+      !err?.killed &&
+      typeof err?.code === 'number' &&
+      /usage|wtype|grim|missing argument|unknown option|invalid option/i.test(output)
+    ) {
       return { id, label, status: 'ok', detail: 'installed', fix: '' }
     }
     return {

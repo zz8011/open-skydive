@@ -284,7 +284,7 @@ export async function captureGrim(
   try {
     ;({ stdout } = await exec('grim', ['-g', geometry, '-t', 'png', '-'], {
       env,
-      signal,
+      ...(signal ? { signal } : {}),
       timeout: timeoutMs,
       encoding: 'buffer',
       maxBuffer: 48 * 1024 * 1024,
