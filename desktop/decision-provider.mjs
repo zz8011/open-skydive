@@ -1,6 +1,6 @@
 import { createDecider } from './dual-brain.mjs'
 import { createGoalVerifier, nativeGoalVerifier } from './goal-check.mjs'
-import { isJevModel, officialJev, queryJev } from './jev-decision.mjs'
+import { isJevModel, jevClient, queryJev } from './jev-decision.mjs'
 import { executionSettings } from './native-route.mjs'
 import { queryValen } from './valen-decision.mjs'
 
@@ -18,8 +18,14 @@ export async function developmentDecisions(config, packaged = true) {
 // the model and origin, never a request function or credential.
 export function jevProvider(client) {
   if (!client) return null
-  const { name, model, endpoint } = client
-  return { name, model, endpoint, query: (request, signal, send) => queryJev(client, request, signal, send) }
+  const { name, model, endpoint, textOnly } = client
+  return {
+    name,
+    model,
+    endpoint,
+    ...(textOnly && { textOnly: true }),
+    query: (request, signal, send) => queryJev(client, request, signal, send),
+  }
 }
 
 export function decisionsProvider(name, url, key, model) {
@@ -38,7 +44,7 @@ export function decisionProvider(config, development) {
     case 'decisions':
       return decisionsProvider('Decisions', config.decisionUrl, config.decisionKey, config.decisionModel)
     case 'jev':
-      return jevProvider(officialJev(config))
+      return jevProvider(jevClient(config))
     case 'proxy':
     case 'jev-proxy':
       return development?.dual ?? null
@@ -60,18 +66,26 @@ export function buildDeciders(config, { base = config, development, send = fetch
   const fastProvider = decisionProvider(base, dev)
   const fastDecider = fastProvider && createDecider(fastProvider, send, timing)
   const fastGoalVerifier = fastProvider && nativeGoalVerifier(fastProvider)
-  const policy = { goalDecider, dualDecider, valenEnabled: !!valenUrl }
+  const policy = {
+    goalDecider,
+    dualDecider,
+    valenEnabled: !!valenUrl,
+    jevCustomUrl: Boolean(base.jevBaseUrl || base.jevUrl),
+  }
   return { goalVerifier, fastProvider, fastDecider, fastGoalVerifier, policy }
 }
 
 export function configureExecution(options, config, deciders, packaged = true) {
-  const { goalDecider, dualDecider, valenEnabled } = deciders.policy
+  const { goalDecider, dualDecider, valenEnabled, jevCustomUrl } = deciders.policy
   const settings = executionSettings(options, config, !!deciders.goalVerifier, !!deciders.fastDecider)
   if (packaged && ((settings.brain === 'dual' && ['proxy', 'jev-proxy'].includes(dualDecider)) ||
       (options.verifyGoal && goalDecider === 'jev-proxy')))
     throw Error('安装版不支持内部决策代理。使用 Jev 请选择 jev 并设置 TYPESAFE_API_KEY')
-  if (settings.brain === 'dual' && dualDecider === 'jev' && !deciders.fastProvider)
+  if (settings.brain === 'dual' && dualDecider === 'jev' && !deciders.fastProvider) {
+    if (jevCustomUrl)
+      throw Error('自定义 Jev 地址需要设置 JEV_API_KEY（仅回环或内网地址可免密钥）')
     throw Error('请设置 TypeSafe 官方密钥 TYPESAFE_API_KEY 或 JEV_API_KEY 后重启')
+  }
   if (settings.brain === 'dual' && !settings.guide && !deciders.fastProvider && dualDecider !== 'planner' &&
       !(dualDecider === 'valen' && !valenEnabled))
     throw Error('双脑决策服务配置不完整，请检查 SKYDIVE_DUAL_DECIDER、模型地址和密钥')

@@ -3,8 +3,11 @@ import { readFileSync } from 'node:fs'
 import { DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL } from './valen-decision.mjs'
 import { DEFAULT_ANTHROPIC_MODEL } from './anthropic.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
+import { normalizeJevUrl } from './jev-decision.mjs'
 import { isDeepSeekTextModel } from './text-model.mjs'
 import { DEFAULT_OPENAI_MODEL } from '../src/openai-models.mjs'
+
+const envFlag = (value) => ['1', 'true'].includes(String(value ?? '').trim().toLowerCase())
 
 function endpoint(base, suffix) {
   const url = new URL(String(base).trim())
@@ -54,6 +57,16 @@ export function loadConfig(file, env = process.env) {
   const chatModel = customChat
     ? opts.CHAT_MODEL?.trim() || 'qwen2.5vl'
     : opts.OPENROUTER_MODEL?.trim() || 'anthropic/claude-sonnet-4.5'
+  const jevBaseUrl = opts.JEV_BASE_URL?.trim() || ''
+  let jevUrl = null
+  if (jevBaseUrl) {
+    try {
+      jevUrl = normalizeJevUrl(jevBaseUrl)
+    } catch {
+      jevUrl = null
+    }
+  }
+  const jevKey = opts.JEV_API_KEY?.trim() || ''
   return {
     responses,
     ...profile(model),
@@ -66,6 +79,7 @@ export function loadConfig(file, env = process.env) {
     chatUrl,
     chatKey,
     chatModel,
+    chatDisableThinking: envFlag(opts.CHAT_DISABLE_THINKING),
     valenUrl,
     valenModel,
     valenKey: opts.VALEN_API_KEY?.trim() || '',
@@ -78,8 +92,12 @@ export function loadConfig(file, env = process.env) {
       ? endpoint(opts.DECISION_BASE_URL, 'decisions') : null,
     decisionKey: opts.DECISION_API_KEY?.trim() || '',
     decisionModel: opts.DECISION_MODEL?.trim() || '',
+    jevBaseUrl,
+    jevUrl,
+    jevKey,
     jevModel: opts.JEV_MODEL?.trim() || 'jev-latest',
-    typesafeKey: opts.TYPESAFE_API_KEY?.trim() || opts.JEV_API_KEY?.trim() || '',
+    jevTextOnly: envFlag(opts.JEV_TEXT_ONLY),
+    typesafeKey: opts.TYPESAFE_API_KEY?.trim() || jevKey,
     voicePath: opts.SKYDIVE_ASR_DIR,
   }
 }
@@ -125,6 +143,7 @@ export function selectModel(config, slot = 'primary') {
       textOnly: false,
       chatUrl: config.chatUrl,
       chatKey: config.chatKey || '',
+      ...(config.chatDisableThinking && { disableThinking: true }),
     }
   if (slot === 'deepseek' && config.deepseekKey)
     return {

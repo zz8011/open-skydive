@@ -3,6 +3,8 @@ import { plannerInstructions, requestText, withScreenshotCoordinates } from './v
 import { requestPlan } from './action-stream.mjs'
 import { isDeepSeekTextModel } from './text-model.mjs'
 
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
+
 export function isLoopbackUrl(value) {
   try {
     const u = value instanceof URL ? value : new URL(String(value))
@@ -62,12 +64,22 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   const headers = { 'Content-Type': 'application/json' }
   if (key) headers.Authorization = 'Bearer ' + key
   const shortReview = (task.reviewing || task.verifyingGoal) && isDeepSeekTextModel(model)
+  const disableThinking = Boolean(provider.disableThinking ?? provider.chatDisableThinking)
+  const existingKwargs = [
+    provider.chat_template_kwargs,
+    provider.chatTemplateKwargs,
+    task?.config?.chat_template_kwargs,
+    task?.chat_template_kwargs,
+  ].reduce((acc, item) => (isPlainObject(item) ? { ...acc, ...item } : acc), {})
   const prompt = plannerInstructions(task)
   const body = {
     model,
     temperature: 0,
     max_tokens: shortReview ? 192 : 1400,
     ...(shortReview && { thinking: { type: 'disabled' } }),
+    ...(disableThinking && {
+      chat_template_kwargs: { ...existingKwargs, enable_thinking: false },
+    }),
     messages: [
       { role: 'system', content: withScreenshotCoordinates(prompt, task.screenshotSize) },
       {
@@ -83,14 +95,23 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
   let res, data, axContext
   try {
-    const request = (options) =>
-      send(url.toString(), {
+    const request = (options) => {
+      const payload = { ...body, ...options }
+      if (disableThinking && isPlainObject(options?.chat_template_kwargs)) {
+        payload.chat_template_kwargs = {
+          ...existingKwargs,
+          ...options.chat_template_kwargs,
+          enable_thinking: false,
+        }
+      }
+      return send(url.toString(), {
         method: 'POST',
         headers,
-        body: JSON.stringify({ ...body, ...options }),
+        body: JSON.stringify(payload),
         redirect: 'error',
         signal: combined,
       })
+    }
     ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'chat' }))
   } catch (e) {
     signal?.throwIfAborted()
