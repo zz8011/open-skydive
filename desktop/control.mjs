@@ -3,6 +3,7 @@ import { untilAbort } from '../src/planning-turn.mjs'
 import { verifyOcrClick } from './ocr.mjs'
 import { viewport } from '../src/viewport.mjs'
 import { openX11 } from './x11.mjs'
+import { detectLinuxBackend, openWayland } from './wayland.mjs'
 import { openMac } from './macos.mjs'
 import { openWindows } from './windows.mjs'
 
@@ -14,17 +15,30 @@ function sameRect(a, b) {
 }
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 
+export function selectLinuxDriver(env = process.env) {
+  return detectLinuxBackend(env) === 'wayland' ? openWayland : openX11
+}
+
 export class Control {
-  constructor(platform, panel, callbacks, adapter, os = process.platform) {
+  constructor(platform, panel, callbacks, adapter, os = process.platform, env = process.env) {
     this.panel = panel
     this.events = callbacks
     this.os = os
     this.display = platform.screen.getPrimaryDisplay()
     this.screen = platform.screen
     this.area = viewport(this.display.bounds, callbacks.region)
-    const open = adapter ?? { darwin: openMac, linux: openX11, win32: openWindows }[os]
+    const linuxBackend = os === 'linux' ? detectLinuxBackend(env) : null
+    const open =
+      adapter ??
+      {
+        darwin: openMac,
+        linux: linuxBackend === 'wayland' ? (p, d) => openWayland(p, d, { env }) : openX11,
+        win32: openWindows,
+      }[os]
     if (!open) throw Error('此系统暂不支持控制桌面')
     this.driver = open(platform, this.display)
+    this.backend = this.driver?.backend ?? (adapter ? os : linuxBackend === 'wayland' ? 'wayland' : os)
+    this.activatingTarget = null
     try {
       this.sample = this.driver.sample()
       this.target = this.driver.foreground()
@@ -52,17 +66,24 @@ export class Control {
     }
     if (current.esc) return
     const onPanel = contains(this.panel.getBounds(), current)
+    let focusSwitched = false
     if (!this.panel.isFocused()) {
       const id = this.driver.foreground()
-      if (id) this.target = id
+      if (id) {
+        if (this.backend === 'wayland' && this.target && id !== this.target && id !== this.activatingTarget) {
+          focusSwitched = true
+        }
+        if (id === this.activatingTarget) this.activatingTarget = null
+        this.target = id
+      }
     }
     const unexpected =
       distance(current, prior) > 1 &&
       !this.synthetic?.some((p) => performance.now() - p.time < 100 && distance(p, current) <= 2)
     const down = current.buttons && !prior.buttons && !this.held
     const typing = current.typing && !this.panel.isFocused()
-    if (unexpected || (down && !onPanel) || typing) {
-      this.events.user({ onPanel, changedFocus: (down && !onPanel) || typing })
+    if (unexpected || (down && !onPanel) || typing || focusSwitched) {
+      this.events.user({ onPanel, changedFocus: (down && !onPanel) || typing || focusSwitched })
     }
   }
 
@@ -82,20 +103,25 @@ export class Control {
     if (!this.panel.isFocused()) return
     const target = this.target
     if (!target) throw Error('请先切换到需要操作的窗口')
-    if (this.os === 'win32') {
-      // Activate while the panel still holds Win32 foreground rights; calling
-      // blur() first triggers the foreground lock and rejects SetForegroundWindow.
-      this.driver.activate(target)
-      if (this.panel.isFocused()) this.panel.blur()
-    } else {
-      this.panel.blur()
-      this.driver.activate(target)
+    this.activatingTarget = target
+    try {
+      if (this.os === 'win32') {
+        // Activate while the panel still holds Win32 foreground rights; calling
+        // blur() first triggers the foreground lock and rejects SetForegroundWindow.
+        this.driver.activate(target)
+        if (this.panel.isFocused()) this.panel.blur()
+      } else {
+        this.panel.blur()
+        this.driver.activate(target)
+      }
+      for (let i = 0; i < 20; i++) {
+        await delay(25, signal)
+        if (!this.panel.isFocused() && this.driver.foreground() === target) return
+      }
+      throw Error('无法确认目标窗口，已取消输入')
+    } finally {
+      if (this.activatingTarget === target) this.activatingTarget = null
     }
-    for (let i = 0; i < 20; i++) {
-      await delay(25, signal)
-      if (!this.panel.isFocused() && this.driver.foreground() === target) return
-    }
-    throw Error('无法确认目标窗口，已取消输入')
   }
 
   release() {
@@ -119,7 +145,7 @@ export class Control {
       signal.throwIfAborted()
       if (this.panel.isFocused() || !this.driver.foreground()) throw Error('无法确认输入焦点')
       assertFocus?.()
-      if (a.name === 'key') this.driver.key(a.key)
+      if (a.name === 'key') await this.driver.key(a.key, signal)
       else await this.driver.type(a.text, signal, assertFocus)
       return
     }
@@ -135,7 +161,12 @@ export class Control {
       if (!contains(this.area, p)) throw Error('请将鼠标移回工作区')
     }
     const fastSingle =
-      this.os === 'linux' && cfg.speed === 'fast' && a.name === 'click' && !a[ocrTarget] && !axClick
+      this.os === 'linux' &&
+      this.backend !== 'wayland' &&
+      cfg.speed === 'fast' &&
+      a.name === 'click' &&
+      !a[ocrTarget] &&
+      !axClick
     const move = async (dest, dragging) => {
       const end = toPoint(dest, this.area)
       guard(end)

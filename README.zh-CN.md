@@ -43,7 +43,7 @@
 | --- | --- | --- |
 | macOS · Apple 芯片 | [下载 DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/Open-Skydive-0.6.0-mac-arm64.dmg) | 打开磁盘映像，把 **Open Skydive** 拖入「应用程序」。本版未经 Apple 公证。如果系统拦截，按 [macOS 首次打开步骤](docs/packaging.md#macos-first-launch)操作。 |
 | Windows · x64 | [下载 EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/Open-Skydive-0.6.0-windows-x64.exe) | 运行安装程序，再从「开始」菜单打开 **Open Skydive**。安装程序未签名，系统可能显示 SmartScreen 提示。 |
-| Debian / Ubuntu · x64 | [下载 DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/open-skydive_0.6.0_amd64.deb) | 安装后从应用菜单打开 **Open Skydive**。控制桌面需要 X11。 |
+| Debian / Ubuntu · x64 | [下载 DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/open-skydive_0.6.0_amd64.deb) | 安装后从应用菜单打开 **Open Skydive**。支持 X11 与原生 [Wayland（Hyprland / wlroots）](docs/wayland.md)。 |
 
 [0.6.0 全部下载](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.0) · [SHA-256 校验和](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/SHA256SUMS.txt) · [安装和排障](docs/packaging.md) · [历史版本](https://github.com/Valen-Team/open-skydive/releases)
 
@@ -100,7 +100,7 @@ npm start
 
 ## 开发与集成
 
-- [用 MCP 接入 Claude Code、Codex、Cursor 或 OpenCode](docs/mcp.md) · [测试](docs/testing.md) · [性能实测](docs/performance.md) · [构建安装包](docs/packaging.md#build-from-source)
+- [用 MCP 接入 Claude Code、Codex、Cursor 或 OpenCode](docs/mcp.md) · [Wayland（Hyprland）指南](docs/wayland.md) · [测试](docs/testing.md) · [性能实测](docs/performance.md) · [构建安装包](docs/packaging.md#build-from-source)
 - [项目文档](https://valen-team.github.io/zh-Hans/open-skydive/) · [Hugging Face](https://huggingface.co/spaces/Valen-Team/Open-Skydive?lang=zh) · [Valen-Decision](https://github.com/Valen-Team/Valen) · [Roller](https://github.com/Valen-Team/Roller)
 
 Open Skydive 是 [Valen Team](https://github.com/Valen-Team) 独立开发的 [OpenAI Skydive](https://openai.com/index/meet-skydive/) 开源替代方案，与 OpenAI 无隶属关系。[技术观察与局限](docs/observations.md) · [Apache 2.0 许可证](LICENSE)

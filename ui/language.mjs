@@ -341,6 +341,19 @@ const translations = {
   '请在“隐私与安全性 → 辅助功能”中授权当前应用，然后重试':
     'Grant Accessibility access in Privacy & Security and retry.',
   '桌面控制需要 X11 会话': 'Desktop control requires an X11 session on Linux.',
+  '桌面控制需要 Wayland 会话（未找到 WAYLAND_DISPLAY）': 'Wayland desktop control requires WAYLAND_DISPLAY.',
+  'Wayland 未接受输入，请检查合成器与虚拟指针协议权限':
+    'Wayland did not accept input. Check compositor virtual-pointer support.',
+  '当前 Wayland 合成器不支持 zwlr_virtual_pointer_manager_v1 协议':
+    'The Wayland compositor does not support zwlr_virtual_pointer_manager_v1.',
+  '未找到 wtype，无法在 Wayland 下发送键盘输入，请安装 wtype':
+    'wtype is required for keyboard input on Wayland. Install wtype and retry.',
+  'Wayland 截屏需要安装 grim，请先安装 grim 后重试':
+    'grim is required for screenshots on Wayland. Install grim and retry.',
+  '无法获取主屏画面，请检查 grim 与 Wayland 截屏协议':
+    'Could not capture the primary display with grim. Check Wayland screencopy support.',
+  '当前 Wayland 合成器不支持窗口焦点切换，请使用 Hyprland':
+    'Window focus switching on Wayland requires Hyprland IPC.',
   此系统暂不支持控制桌面: 'Desktop control is unavailable on this system.',
 }
 const setupErrors = {

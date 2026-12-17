@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { tesseractEnv } from './ocr.mjs'
 import { modelFiles } from './speech.mjs'
+import { detectLinuxBackend, probeHyprlandIpc, probeWaylandVirtualPointer } from './wayland.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -59,7 +60,120 @@ async function checkTesseract(exec, env, platform) {
   }
 }
 
-function checkPlatformPermissions(platform, env, systemPreferences, arch) {
+async function checkWaylandTool(exec, env, cmd, id, label, fix) {
+  const toolEnv = env?.PATH ? { PATH: env.PATH } : {}
+  try {
+    await exec(cmd, ['-h'], {
+      timeout: 3000,
+      windowsHide: true,
+      env: toolEnv,
+    })
+    return { id, label, status: 'ok', detail: 'installed', fix: '' }
+  } catch (err) {
+    // Some CLI tools (e.g. wtype 0.4) exit non-zero on -h while printing usage text.
+    const output = String(err?.stderr || err?.stdout || '')
+    if (typeof err?.code === 'number' && /usage|wtype|grim/i.test(output)) {
+      return { id, label, status: 'ok', detail: 'installed', fix: '' }
+    }
+    return {
+      id,
+      label,
+      status: 'warn',
+      detail: 'not found on PATH',
+      fix,
+    }
+  }
+}
+
+async function checkLinuxWayland(env, exec, { probeWayland, probeHyprland }) {
+  const [vp, grim, wtype, hypr] = await Promise.all([
+    probeWayland({ env }),
+    checkWaylandTool(
+      exec,
+      env,
+      'grim',
+      'wayland-capture',
+      'Wayland Screenshot (grim)',
+      'Install grim (e.g. pacman -S grim or apt install grim) for Wayland screenshots.',
+    ),
+    checkWaylandTool(
+      exec,
+      env,
+      'wtype',
+      'wayland-keyboard',
+      'Wayland Keyboard (wtype)',
+      'Install wtype (e.g. pacman -S wtype or apt install wtype) for Wayland keyboard and Unicode input.',
+    ),
+    probeHyprland({ env, exec }),
+  ])
+
+  const pointerCheck = vp.ok
+    ? {
+        id: 'wayland-pointer',
+        label: 'Wayland Virtual Pointer',
+        status: 'ok',
+        detail: `zwlr_virtual_pointer_manager_v1 v${vp.version} ready`,
+        fix: '',
+      }
+    : {
+        id: 'wayland-pointer',
+        label: 'Wayland Virtual Pointer',
+        status: 'warn',
+        detail: vp.detail || 'Wayland virtual pointer unavailable',
+        fix:
+          vp.reason === 'unsupported'
+            ? 'Native Wayland pointer control requires a wlroots/Hyprland compositor exposing zwlr_virtual_pointer_manager_v1.'
+            : 'Verify WAYLAND_DISPLAY and XDG_RUNTIME_DIR point to an active Wayland compositor socket.',
+      }
+
+  const hyprCheck = hypr.ok
+    ? {
+        id: 'wayland-hyprland',
+        label: 'Hyprland IPC',
+        status: 'ok',
+        detail: `connected (${hypr.monitorsCount} monitor${hypr.monitorsCount === 1 ? '' : 's'})`,
+        fix: '',
+      }
+    : {
+        id: 'wayland-hyprland',
+        label: 'Hyprland IPC',
+        status: 'warn',
+        detail:
+          hypr.reason === 'not_hyprland'
+            ? 'not detected (non-Hyprland Wayland compositor)'
+            : `IPC unreachable (${hypr.detail})`,
+        fix:
+          hypr.reason === 'not_hyprland'
+            ? 'Window focus tracking and real-time pointer takeover require Hyprland IPC.'
+            : 'Verify HYPRLAND_INSTANCE_SIGNATURE and XDG_RUNTIME_DIR match the active Hyprland session.',
+      }
+
+  const ready = vp.ok && grim.status === 'ok' && wtype.status === 'ok'
+  const parts = []
+  if (env.XDG_SESSION_TYPE === 'wayland') parts.push('XDG_SESSION_TYPE=wayland')
+  if (env.WAYLAND_DISPLAY) parts.push(`WAYLAND_DISPLAY=${env.WAYLAND_DISPLAY}`)
+  if (env.DISPLAY) parts.push(`DISPLAY=${env.DISPLAY}`)
+  const missing = []
+  if (!vp.ok) missing.push('zwlr_virtual_pointer_manager_v1')
+  if (grim.status !== 'ok') missing.push('grim')
+  if (wtype.status !== 'ok') missing.push('wtype')
+
+  const displayCheck = {
+    id: 'display',
+    label: 'Linux Display',
+    status: ready ? 'ok' : 'warn',
+    detail: ready
+      ? `Wayland native (${parts.join(', ')})`
+      : `Wayland session (${parts.join(', ') || 'socket unavailable'})`,
+    fix: ready
+      ? ''
+      : `Native Wayland control needs ${missing.join(', ')}; practice canvas works without them.`,
+  }
+
+  return [displayCheck, pointerCheck, grim, wtype, hyprCheck]
+}
+
+async function checkPlatformPermissions(platform, env, systemPreferences, arch, exec, probes) {
   if (platform === 'darwin') {
     if (systemPreferences) {
       const trusted = Boolean(systemPreferences.isTrustedAccessibilityClient?.(false))
@@ -104,22 +218,17 @@ function checkPlatformPermissions(platform, env, systemPreferences, arch) {
     ]
   }
   if (platform === 'linux') {
-    const xwayland = Boolean(env.DISPLAY) && env.XDG_SESSION_TYPE === 'wayland'
-    const wayland = Boolean(env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === 'wayland') && !env.DISPLAY
-    const ok = Boolean(env.DISPLAY) && !xwayland
+    if (detectLinuxBackend(env) === 'wayland') {
+      return checkLinuxWayland(env, exec, probes)
+    }
+    const ok = Boolean(env.DISPLAY)
     return [
       {
         id: 'display',
         label: 'Linux Display',
         status: ok ? 'ok' : 'warn',
-        detail: ok
-          ? `X11 (${env.DISPLAY})`
-          : xwayland
-            ? `Wayland session (XDG_SESSION_TYPE=wayland, DISPLAY=${env.DISPLAY})`
-            : wayland
-              ? 'Wayland only (no X11 DISPLAY)'
-              : 'no DISPLAY set',
-        fix: ok ? '' : 'Desktop control requires an X11 session; practice canvas works on Wayland.',
+        detail: ok ? `X11 (${env.DISPLAY})` : 'no DISPLAY set',
+        fix: ok ? '' : 'Desktop control requires an X11 or supported Wayland session; practice canvas works without it.',
       },
     ]
   }
@@ -174,11 +283,16 @@ export async function runDoctor({
   config = null,
   exec = execFileAsync,
   checkVoice = modelFiles,
+  probeWayland = probeWaylandVirtualPointer,
+  probeHyprland = probeHyprlandIpc,
 } = {}) {
   const voiceReady = Boolean(checkVoice(config?.voicePath || env.SKYDIVE_ASR_DIR))
   const checks = [
     checkNode(nodeVersion),
-    ...checkPlatformPermissions(platform, env, systemPreferences, arch),
+    ...(await checkPlatformPermissions(platform, env, systemPreferences, arch, exec, {
+      probeWayland,
+      probeHyprland,
+    })),
     await checkTesseract(exec, env, platform),
     {
       id: 'speech',
