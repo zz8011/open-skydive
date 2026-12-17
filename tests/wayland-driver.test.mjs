@@ -1106,3 +1106,100 @@ test('captureGrim and runWtype omit signal option when signal is null instead of
   assert.equal(seenGrimSignal, ac.signal)
   assert.equal(seenWtypeSignal, ac.signal)
 })
+
+test('Wayland wire codec enforces 16-bit aligned max size (65532) without length wraparound', () => {
+  // Exact 16-bit 4-byte-aligned maximum: 8-byte header + 65524-byte payload = 65532 (0xfffc)
+  const maxPayload = Buffer.alloc(65524, 0xab)
+  const encodedMax = encodeWaylandMessage(1, 7, maxPayload)
+  assert.equal(encodedMax.length, 65532)
+  assert.equal(encodedMax.readUInt32LE(4) >>> 16, 65532)
+  const decoded = new WaylandWireDecoder().push(encodedMax)
+  assert.equal(decoded.length, 1)
+  assert.equal(decoded[0].objectId, 1)
+  assert.equal(decoded[0].opcode, 7)
+  assert.equal(decoded[0].size, 65532)
+  assert.equal(decoded[0].payload.length, 65524)
+  assert.equal(decoded[0].payload[0], 0xab)
+  assert.equal(decoded[0].payload[65523], 0xab)
+
+  // 65536 (8 + 65528) would overflow 16-bit size to 0 and must throw RangeError
+  assert.throws(() => encodeWaylandMessage(1, 0, Buffer.alloc(65528)), RangeError)
+
+  // String at max payload boundary (4 + 65520 = 65524) succeeds; exceeding throws RangeError
+  const maxStr = encodeWlString('a'.repeat(65519))
+  assert.equal(maxStr.length, 65524)
+  assert.equal(encodeWaylandMessage(1, 0, maxStr).length, 65532)
+  assert.throws(() => encodeWlString('a'.repeat(65520)), RangeError)
+})
+
+test('post-handshake Wayland socket EOF faults client and openWayland without silent frame drops or held drift', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-wl-eof-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sockPath = join(dir, 'wayland-eof')
+
+  let serverConn = null
+  const server = net.createServer((conn) => {
+    serverConn = conn
+    const dec = new WaylandWireDecoder()
+    let regId = 0
+    conn.on('data', (chunk) => {
+      for (const msg of dec.push(chunk)) {
+        if (msg.objectId === WL_DISPLAY_ID && msg.opcode === WL_DISPLAY_OP.GET_REGISTRY) {
+          regId = msg.payload.readUInt32LE(0)
+        }
+        if (msg.objectId === WL_DISPLAY_ID && msg.opcode === WL_DISPLAY_OP.SYNC) {
+          const cbId = msg.payload.readUInt32LE(0)
+          conn.write(
+            Buffer.concat([
+              makeRegistryGlobalEvent(regId, 10, WLR_VP_MANAGER_INTERFACE, 2),
+              makeCallbackDoneEvent(cbId, 0),
+            ]),
+          )
+        }
+      }
+    })
+  })
+  await new Promise((resolve) => server.listen(sockPath, resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+
+  const errors = []
+  const pointer = createWaylandVirtualPointerClient({
+    socketPath: sockPath,
+    onError: (err) => errors.push(err),
+  })
+  const driver = openWayland(
+    {},
+    { bounds: { x: 0, y: 0, width: 1000, height: 1000 } },
+    {
+      pointer,
+      pollIntervalMs: 0,
+    },
+  )
+  t.after(() => driver.close())
+
+  await pointer.ready
+  assert.equal(pointer.error, null)
+  assert.equal(driver.sample().buttons, 0)
+
+  // Compositor closes connection cleanly (EOF) after handshake succeeded
+  const closedOnClient = new Promise((resolve) => {
+    const check = () => {
+      if (pointer.error) resolve()
+      else setTimeout(check, 5)
+    }
+    check()
+  })
+  serverConn.end()
+  await closedOnClient
+
+  assert.ok(pointer.error instanceof Error)
+  assert.match(pointer.error.message, /closed unexpectedly/)
+  assert.equal(errors.length, 1)
+  assert.throws(() => driver.sample(), /closed unexpectedly/)
+  assert.throws(() => driver.move({ x: 50, y: 50 }), /closed unexpectedly/)
+  assert.throws(() => driver.button('left', true), /closed unexpectedly/)
+  assert.throws(() => driver.wheel(90), /closed unexpectedly/)
+  // Confirm held state was never mutated by the rejected button('left', true)
+  assert.doesNotThrow(() => driver.button('left', false))
+  assert.doesNotThrow(() => driver.close())
+})

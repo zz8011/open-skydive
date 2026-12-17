@@ -49,7 +49,7 @@ export const WL_POINTER_AXIS_SOURCE = Object.freeze({
   WHEEL_TILT: 3,
 })
 
-export const MAX_WIRE_MESSAGE_SIZE = 65536
+export const MAX_WIRE_MESSAGE_SIZE = 0xfffc
 export const VIRTUAL_POINTER_EXTENT = 65535
 const WHEEL_VALUE_PER_DETENT = 15
 
@@ -163,7 +163,7 @@ export function encodeWlString(str) {
   const bytes = Buffer.from(String(str), 'utf8')
   const len = bytes.length + 1
   const padded = (len + 3) & ~3
-  if (4 + padded > MAX_WIRE_MESSAGE_SIZE) throw RangeError('Wayland string exceeds wire limit')
+  if (4 + padded > MAX_WIRE_MESSAGE_SIZE - 8) throw RangeError('Wayland string exceeds wire limit')
   const buf = Buffer.alloc(4 + padded)
   buf.writeUInt32LE(len >>> 0, 0)
   bytes.copy(buf, 4)
@@ -615,9 +615,15 @@ export function createWaylandVirtualPointerClient({
       if (!closed) fail(err)
     })
 
+    socket.on('end', () => {
+      if (!closed) {
+        fail(Error(ready ? 'Wayland socket closed unexpectedly' : 'Wayland socket closed before handshake completed'))
+      }
+    })
+
     socket.on('close', () => {
-      if (!closed && !ready) {
-        fail(Error('Wayland socket closed before handshake completed'))
+      if (!closed) {
+        fail(Error(ready ? 'Wayland socket closed unexpectedly' : 'Wayland socket closed before handshake completed'))
       }
     })
   }
